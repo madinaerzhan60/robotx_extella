@@ -1,0 +1,14 @@
+node_modules/
+.next/
+out/
+.env*
+!.env.example
+*.tsbuildinfo
+.DS_Store
+.vercel
+
+# local backups & helper files (not for the team repo)
+backup-*/
+*.tar.gz
+*.bak
+Claude outputs/
