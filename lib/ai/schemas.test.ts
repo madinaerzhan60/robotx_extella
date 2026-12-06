@@ -37,4 +37,35 @@ describe("AI action parser", () => {
       parseResponse({ ...reply, actions: Array(4).fill(action) }).actions,
     ).toEqual([]);
   });
+  it("validates explain_topic, quiz and quiz_check actions", () => {
+    const quiz = {
+      type: "quiz",
+      topic: "Physics",
+      questions: [
+        { question: "Unit of force?", answer: "Newton" },
+        { question: "Speed of light?", answer: "300000 km/s" },
+        { question: "Symbol of mass?", answer: "m" },
+      ],
+    };
+    const good = [
+      {
+        type: "explain_topic",
+        topic: "Photosynthesis",
+        explanation: "Plants make food from light.",
+      },
+      quiz,
+      { type: "quiz_check", correct: false },
+    ];
+    expect(parseResponse({ ...reply, actions: good }).actions).toEqual(good);
+    for (const bad of [
+      { ...quiz, questions: quiz.questions.slice(0, 2) },
+      { type: "explain_topic", topic: "X", explanation: "" },
+      { type: "explain_topic", topic: "X", explanation: "a".repeat(1201) },
+      { type: "quiz_check", correct: "yes" },
+    ])
+      expect(parseResponse({ ...reply, actions: [bad] })).toMatchObject({
+        actions: [],
+        invalidActions: true,
+      });
+  });
 });

@@ -1054,3 +1054,49 @@ html[data-motion="true"] .robot-svg * {
   border-color: #8fdcff66;
   opacity: 0.75;
 }
+
+/* Focus statistics (dashboard) */
+.focus-numbers {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+  margin: 0;
+}
+.focus-numbers dt {
+  font-size: 0.85em;
+  opacity: 0.7;
+}
+.focus-numbers dd {
+  margin: 0;
+  font-size: 1.6em;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.focus-days {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 6px;
+  height: 72px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.focus-days li {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 4px;
+  min-height: 0;
+}
+.focus-bar {
+  width: 100%;
+  min-height: 2px;
+  border-radius: 4px 4px 0 0;
+  background: currentColor;
+  opacity: 0.55;
+}
+.focus-days small {
+  font-size: 0.7em;
+  opacity: 0.7;
+}

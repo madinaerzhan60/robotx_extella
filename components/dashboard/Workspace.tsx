@@ -5,6 +5,7 @@ import { useState, type FormEvent } from "react";
 import { Navigation } from "./Navigation";
 import { LanguageSelect, useI18n } from "@/lib/i18n/provider";
 import { defaultProfile, useStore } from "@/lib/store";
+import { FocusStats } from "@/components/dashboard/FocusStats";
 import { startPomodoro, usePomodoro } from "@/lib/hooks/usePomodoro";
 import { createClient, isConfigured } from "@/lib/supabase/client";
 import { VirtualRobot } from "@/components/robot/VirtualRobot";
@@ -417,6 +418,7 @@ export function Workspace({
                 ))}
             </>
           )}
+          {section === "pomodoro" && <FocusStats />}
           {section === "pomodoro" && (
             <section className="panel form-grid">
               <h2>{timer.state ? t[timer.state.type] : t.pomodoro}</h2>

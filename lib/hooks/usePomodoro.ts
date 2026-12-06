@@ -9,6 +9,21 @@ export type TimerState = {
   minutes: number;
   type: "work" | "break";
 };
+/** The running timer as /api/chat expects it, or null. */
+export function currentPomodoro(now = Date.now()) {
+  try {
+    const value = JSON.parse(
+      localStorage.getItem("pomodoro") || "null",
+    ) as TimerState | null;
+    if (!value || value.end <= now) return null;
+    return {
+      type: value.type,
+      minutesLeft: Math.min(120, Math.ceil((value.end - now) / 60000)),
+    };
+  } catch {
+    return null;
+  }
+}
 export function startPomodoro(minutes = 25, type: "work" | "break" = "work") {
   const state: TimerState = {
     id: crypto.randomUUID(),

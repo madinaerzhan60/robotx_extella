@@ -1,6 +1,11 @@
 import { z } from "zod";
 import { MoveCommand } from "@/lib/robot/types";
 import { emotions } from "@/components/face/emotions";
+export const QuizQuestion = z.object({
+  question: z.string().min(1).max(300),
+  answer: z.string().min(1).max(200),
+});
+export type QuizQuestion = z.infer<typeof QuizQuestion>;
 export const actions = z
   .array(
     z.discriminatedUnion("type", [
@@ -22,6 +27,23 @@ export const actions = z
       z.object({
         type: z.literal("start_pomodoro"),
         minutes: z.number().int().min(5).max(60),
+      }),
+      // Robot reads a short explanation of a topic aloud (after the reply).
+      z.object({
+        type: z.literal("explain_topic"),
+        topic: z.string().min(1).max(120),
+        explanation: z.string().min(1).max(1200),
+      }),
+      // Three questions the robot asks one by one; the phone keeps the quiz state.
+      z.object({
+        type: z.literal("quiz"),
+        topic: z.string().min(1).max(120),
+        questions: z.array(QuizQuestion).length(3),
+      }),
+      // Verdict on the answer to the open quiz question.
+      z.object({
+        type: z.literal("quiz_check"),
+        correct: z.boolean(),
       }),
       z.object({ type: z.literal("move"), command: MoveCommand }),
     ]),

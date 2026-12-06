@@ -110,6 +110,7 @@ export function StoreProvider({ children }: { children: React.ReactNode }) {
               : [row, ...rows.filter((r) => r.id !== row.id)],
         };
         if (table === "memories") next.memories = next.memories.slice(0, 50);
+        if (table === "messages") next.messages = next.messages.slice(0, 1000);
         localStorage.setItem("aiqomek-preview", JSON.stringify(next));
         return next;
       });

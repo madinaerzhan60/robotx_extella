@@ -36,6 +36,10 @@ export type ConversationsRow = {
   user_id: string;
   title: string;
   created_at: string;
+  /** 0002_conversation_summary.sql: running summary of older messages. */
+  summary?: string | null;
+  /** How many of the oldest messages `summary` covers. */
+  summary_upto?: number;
 };
 type ConversationsInsert = Pick<ConversationsRow, "user_id"> &
   Partial<ConversationsRow>;

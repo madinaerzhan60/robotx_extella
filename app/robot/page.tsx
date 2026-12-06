@@ -27,6 +27,13 @@ import { emotions, type Emotion } from "@/components/face/emotions";
 import { EmergencyStop } from "@/components/robot/EmergencyStop";
 import { useEmotion } from "@/lib/hooks/useEmotion";
 import { useWakeLock } from "@/lib/hooks/useWakeLock";
+import { useStore } from "@/lib/store";
+import { pickLine } from "@/lib/i18n/phrases";
+import { almatyDay, dailyBrief, needsBrief } from "@/lib/assistant";
+
+const BRIEF_KEY = "daily-brief";
+const SPEECH_MODES = ["auto", "kk", "ru", "en"] as const;
+const SPEECH_LABELS = { auto: "АВТО", kk: "ҚАЗ", ru: "РУС", en: "ENG" };
 
 function readEyes() {
   try {
@@ -89,6 +96,7 @@ const envTransport = () => process.env.NEXT_PUBLIC_ROBOT_TRANSPORT || "mock";
 /** Phone = robot face. Landscape, black, full screen. Tap the face to talk. */
 export default function Robot() {
   const { t } = useI18n();
+  const store = useStore();
   const { emotion, interact } = useEmotion();
   // Emotion on the face + a matching body move on the Wi-Fi robot.
   const lastBodyMove = useRef(0);
@@ -134,8 +142,7 @@ export default function Robot() {
   useWakeLock();
   const router = useRouter();
   const lastTimer = useRef<TimerState | null>(null);
-  const scold = useRef(0);
-  const { say } = voice;
+  const { say, voiceLanguage } = voice;
 
   // Pomodoro cycle: when focus time ends the robot celebrates and starts a break.
   useEffect(() => {
@@ -144,15 +151,17 @@ export default function Robot() {
     if (!previous || pomodoro.state) return;
     const finished = previous.end <= Date.now() + 2000; // not stopped early
     if (!finished || locked) return;
+    // Praise in the language the user last spoke (the session itself is saved by usePomodoro).
+    const lang = voiceLanguage();
     if (previous.type === "work") {
       react("excited");
-      say(t.pomodoroDone);
+      say(pickLine("pomodoroDone", lang, { minutes: previous.minutes }), lang);
       startPomodoro(5, "break");
     } else {
       react("happy");
-      say(t.breakDone);
+      say(pickLine("breakDone", lang), lang);
     }
-  }, [pomodoro.state, react, say, t, locked]);
+  }, [pomodoro.state, react, say, voiceLanguage, locked]);
 
   // Reminders are spoken out loud.
   useEffect(() => {
@@ -190,9 +199,40 @@ export default function Robot() {
     }
   }
 
+  /**
+   * First launch of the day: the robot reads today's plan. It waits for the first
+   * tap because phones only let a page speak after the user touched it.
+   */
+  function morningBrief() {
+    try {
+      if (
+        locked ||
+        store.loading ||
+        !needsBrief(localStorage.getItem(BRIEF_KEY))
+      )
+        return;
+      localStorage.setItem(BRIEF_KEY, almatyDay());
+    } catch {
+      return;
+    }
+    const lang = voiceLanguage();
+    say(
+      dailyBrief(
+        store.data.tasks,
+        lang,
+        store.data.profiles[0]?.display_name || "",
+      ),
+      lang,
+    );
+  }
+
   function talk() {
     void goFullscreen();
-    void voice.tap();
+    const starting =
+      !voice.listening && voice.state === "idle" && !voice.speaking;
+    void voice.tap().then(() => {
+      if (starting) morningBrief();
+    });
   }
 
   function stop() {
@@ -236,14 +276,9 @@ export default function Robot() {
       !voice.speaking,
     onPhone: () => {
       react("angry");
-      // a different line each time, so it doesn't sound like a broken record
-      const lines = [
-        t.phoneCaught,
-        t.phoneCaught2,
-        t.phoneCaught3,
-        t.phoneCaught4,
-      ];
-      say(lines[scold.current++ % lines.length]);
+      // Language of the user's last message (or settings); never the same line twice in a row.
+      const lang = voiceLanguage();
+      say(pickLine("phoneCaught", lang), lang);
     },
     onTurn: (action) => {
       try {
@@ -264,7 +299,11 @@ export default function Robot() {
     ? t[voice.error as keyof typeof t] || t.networkError
     : linkError
       ? t[linkError as keyof typeof t]
-      : voice.text || (!voice.listening ? t.tapToListen : "");
+      : voice.phase === "transcribing"
+        ? t.recognizing
+        : voice.phase === "thinking"
+          ? t.thinkingNow
+          : voice.text || (!voice.listening ? t.tapToListen : "");
 
   return (
     <main className={`robot-screen ${locked ? "is-stopped" : ""}`}>
@@ -305,19 +344,13 @@ export default function Robot() {
         aria-label={t.speechLanguage}
         onClick={() =>
           voice.setSpeechMode(
-            voice.speechMode === "auto"
-              ? "kk"
-              : voice.speechMode === "kk"
-                ? "ru"
-                : "auto",
+            SPEECH_MODES[
+              (SPEECH_MODES.indexOf(voice.speechMode) + 1) % SPEECH_MODES.length
+            ],
           )
         }
       >
-        {voice.speechMode === "kk"
-          ? "ҚАЗ"
-          : voice.speechMode === "ru"
-            ? "РУС"
-            : "АВТО"}
+        {SPEECH_LABELS[voice.speechMode]}
       </button>
       <div className="face-hud">
         {pomodoro.state && (

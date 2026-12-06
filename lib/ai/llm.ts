@@ -1,5 +1,8 @@
 import "server-only";
+import { z } from "zod";
 import { isHallucination } from "./hallucinations";
+import { summaryMessages } from "./prompt";
+import type { Turn } from "./context";
 import { guessLanguage } from "./language";
 
 /**
@@ -122,6 +125,30 @@ export async function chatJson(
   throw Error("All AI providers failed");
 }
 
+/** Folds messages that leave the history window into a short running summary. */
+export async function summarize(previous: string | null, turns: Turn[]) {
+  const raw = await chatJson(summaryMessages(previous, turns), 0.2);
+  return z
+    .object({ summary: z.string().trim().min(1) })
+    .parse(raw)
+    .summary.slice(0, 2000);
+}
+
+/**
+ * Context hint for Whisper in the language we expect. Kazakh study words help it
+ * spell Kazakh correctly; the auto hint stays Russian, because a Kazakh hint pushed
+ * Russian speech toward Kazakh.
+ */
+export function sttPrompt(forced?: "kk" | "ru" | "en") {
+  const prompts = {
+    kk: "Сәлем, Study Buddy! Тапсырманы аяқтадым. Сабақ, оқу, үй жұмысы, емтихан, дедлайн, таймер, түсіндірші, сұрақ қой, қанша уақыт қалды?",
+    ru: "Привет, Study Buddy! Добавь в туду: сделать лабу. Таймер, дедлайн, экзамен, алгоритмы, объясни тему.",
+    en: "Hi Study Buddy! Add a task: finish the lab. Timer, deadline, exam, explain the topic, quiz me.",
+    auto: "Привет, Study Buddy! Добавь в туду задачу. Таймер на 25 минут.",
+  };
+  return prompts[forced ?? "auto"];
+}
+
 const whisperLanguages: Record<string, "kk" | "ru" | "en"> = {
   kazakh: "kk",
   kk: "kk",
@@ -148,16 +175,7 @@ export async function transcribe(audio: File, forced?: "kk" | "ru" | "en") {
   // The user picked the language on the robot's face: don't let Whisper guess.
   if (forced) form.set("language", forced);
   // Context hint for Whisper, in the language we expect (a Kazakh hint pushed Russian speech toward Kazakh).
-  const prompts = {
-    kk: "Сәлем, Study Buddy! Тапсырманы аяқтадым. Сабақ, оқу, үй жұмысы, дедлайн, таймер.",
-    ru: "Привет, Study Buddy! Добавь в туду: сделать лабу. Таймер, дедлайн, экзамен, алгоритмы.",
-    auto: "Привет, Study Buddy! Добавь в туду задачу. Таймер на 25 минут.",
-  };
-  form.set(
-    "prompt",
-    process.env.STT_PROMPT ||
-      prompts[forced === "kk" ? "kk" : forced === "ru" ? "ru" : "auto"],
-  );
+  form.set("prompt", process.env.STT_PROMPT || sttPrompt(forced));
 
   const response = await fetch(
     "https://api.groq.com/openai/v1/audio/transcriptions",

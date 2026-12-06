@@ -10,7 +10,41 @@ import { useStore } from "@/lib/store";
 import { useI18n } from "@/lib/i18n/provider";
 import type { Emotion } from "@/components/face/emotions";
 import { sendMovement } from "@/lib/robot";
-import { startPomodoro } from "./usePomodoro";
+import { startPomodoro, currentPomodoro } from "./usePomodoro";
+import { isConfigured } from "@/lib/supabase/client";
+import { localHistory, MEMORY_LIMIT } from "@/lib/ai/context";
+import type { Language } from "@/lib/i18n";
+import { speakingLanguage } from "@/lib/i18n/phrases";
+import {
+  answerQuiz,
+  openQuestion,
+  questionLine,
+  quizFinished,
+  scoreLine,
+  startQuiz,
+  type Quiz,
+} from "@/lib/assistant";
+
+const CONVERSATION_KEY = "aiqomek-conversation";
+function storedConversation() {
+  try {
+    return localStorage.getItem(CONVERSATION_KEY) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Compressed recording when the phone supports it (Chrome on Android: webm/opus). */
+export function recorderMime() {
+  if (typeof MediaRecorder === "undefined") return null;
+  return (
+    ["audio/webm;codecs=opus", "audio/ogg;codecs=opus", "audio/webm"].find(
+      (type) => MediaRecorder.isTypeSupported(type),
+    ) || null
+  );
+}
+/** Smaller blobs are only a container header: nothing was recorded. */
+const MIN_AUDIO_BYTES = 1000;
 import { AiResponse } from "@/lib/ai/schemas";
 import { cleanForSpeech, kazakhForRussianVoice } from "@/lib/speech";
 import { concat, downsample, encodeWav } from "@/lib/audio/wav";
@@ -27,15 +61,19 @@ type Result = {
     remind_at?: string;
     priority?: string;
     content?: string;
+    topic?: string;
+    explanation?: string;
+    questions?: { question: string; answer: string }[];
+    correct?: boolean;
   };
 };
 
-export type SpeechMode = "auto" | "kk" | "ru";
+export type SpeechMode = "auto" | "kk" | "ru" | "en";
 function readMode(): SpeechMode {
   try {
     const v = localStorage.getItem("speech-lang");
     // Russian by default: the team talks Russian; ҚАЗ / АВТО are one tap away.
-    return v === "kk" || v === "auto" ? v : "ru";
+    return v === "kk" || v === "en" || v === "auto" ? v : "ru";
   } catch {
     return "ru";
   }
@@ -76,7 +114,7 @@ function getRecognizerClass(): (new () => SpeechRecognitionLike) | undefined {
 const START_AFTER_MS = 120; // loud this long → user started talking
 const PRE_ROLL_MS = 500; // audio kept from before speech was detected
 const STOP_AFTER_SILENCE_MS = 1100; // quiet this long → user finished
-const MIN_SPEECH_MS = 350; // shorter = cough/click, ignored
+const MIN_SPEECH_MS = 500; // shorter = cough/click, never sent
 const MAX_RECORD_MS = 15000;
 const MIN_THRESHOLD = 0.018; // RMS; raised automatically in noisy rooms
 const COOLDOWN_AFTER_SPEAK_MS = 600; // don't hear our own voice
@@ -129,10 +167,12 @@ export function useVoice(emote: (emotion: Emotion) => void) {
   const player = useRef<HTMLAudioElement | null>(null);
   const blocked = useRef(false); // thinking or speaking → ignore the mic
   const cooldownUntil = useRef(0);
-  const conversation = useRef<string | undefined>(undefined);
-  // Demo mode (no Supabase): the phone remembers the last turns and sends them along.
-  const history = useRef<{ role: "user" | "assistant"; content: string }[]>([]);
   const [heard, setHeard] = useState("");
+  // What the face shows while busy: speech recognition, then the AI.
+  const [phase, setPhase] = useState<"transcribing" | "thinking" | null>(null);
+  // Language of the user's last message, when recognition could tell.
+  const lastHeard = useRef<Language | null>(null);
+  const quiz = useRef<Quiz | null>(null);
   const generation = useRef(0);
   const alive = useRef(true);
   const latest = useRef({ data, language, t, save, reload, emote });
@@ -236,6 +276,63 @@ export function useVoice(emote: (emotion: Emotion) => void) {
     });
   }
 
+  /* ---------------- demo history ---------------- */
+  /** Demo mode: keep the conversation on this phone so the next turn has context. */
+  async function saveLocalTurn(
+    payload: {
+      conversationId: string;
+      summary?: string | null;
+      summaryUpto?: number;
+    },
+    userText: string,
+    userLanguage: string,
+    reply: { reply: string; language: string; emotion: string },
+    isNew: boolean,
+  ) {
+    const { save } = latest.current;
+    const id = payload.conversationId;
+    try {
+      const summary = {
+        summary: payload.summary ?? null,
+        summary_upto: payload.summaryUpto ?? 0,
+      };
+      if (isNew)
+        await save(
+          "conversations",
+          { title: userText.slice(0, 80), ...summary },
+          id,
+        );
+      else {
+        const row = latest.current.data.conversations.find((c) => c.id === id);
+        if (
+          row &&
+          (row.summary !== summary.summary ||
+            row.summary_upto !== summary.summary_upto)
+        )
+          await save("conversations", { ...row, ...summary }, id);
+      }
+      const now = Date.now();
+      await save("messages", {
+        conversation_id: id,
+        role: "user",
+        content: userText,
+        language: userLanguage,
+        emotion: null,
+        created_at: new Date(now).toISOString(),
+      });
+      await save("messages", {
+        conversation_id: id,
+        role: "assistant",
+        content: reply.reply,
+        language: reply.language,
+        emotion: reply.emotion,
+        created_at: new Date(now + 1).toISOString(),
+      });
+    } catch {
+      // Losing local history only costs context; the reply still plays.
+    }
+  }
+
   /* ---------------- thinking ---------------- */
   async function processRecording(
     blob: Blob | null,
@@ -245,60 +342,147 @@ export function useVoice(emote: (emotion: Emotion) => void) {
     const { language, t, save, reload, emote } = latest.current;
     blocked.current = true;
     setState("busy");
-    emote("thinking");
     let mood: Emotion | undefined;
     try {
       let transcript: { text?: string; language?: string | null };
       if (given) transcript = given;
       else {
+        // Empty or tiny recordings are never sent.
+        if (!blob || blob.size < MIN_AUDIO_BYTES) return;
+        setPhase("transcribing");
+        emote("listening");
         const form = new FormData();
-        form.set("audio", blob!, "recording.wav");
+        const ext = blob.type.includes("ogg")
+          ? "ogg"
+          : blob.type.includes("webm")
+            ? "webm"
+            : "wav";
+        form.set("audio", blob, `recording.${ext}`);
         if (speechModeRef.current !== "auto")
           form.set("language", speechModeRef.current);
-        transcript = await (
-          await request("/api/stt", { method: "POST", body: form })
-        ).json();
+        try {
+          transcript = await (
+            await request("/api/stt", { method: "POST", body: form })
+          ).json();
+        } catch (e) {
+          // Quota / setup keep their own message; everything else is a recognition failure.
+          throw Error(
+            e instanceof Error &&
+              (e.message === "quota" || e.message === "aiSetup")
+              ? e.message
+              : "sttFailed",
+          );
+        }
       }
       if (token !== generation.current) return;
       const heardText = transcript.text?.trim();
-      if (!heardText) return; // noise, not speech: just keep listening
+      if (!heardText) {
+        if (!given) setError("notHeard");
+        return;
+      }
+      const heardLanguage =
+        transcript.language === "kk" ||
+        transcript.language === "ru" ||
+        transcript.language === "en"
+          ? transcript.language
+          : null;
+      if (heardLanguage) lastHeard.current = heardLanguage;
       setHeard(heardText);
       setError("");
       setConfirmation("");
+      setPhase("thinking");
+      emote("thinking");
+
+      const snapshot = latest.current.data;
+      const conversationId = storedConversation();
+      const demo = !isConfigured();
+      const conversationRow = snapshot.conversations.find(
+        (c) => c.id === conversationId,
+      );
+      const askedQuiz = quiz.current;
+      const userLanguage = heardLanguage || language;
       const payload = await (
         await request("/api/chat", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             text: heardText,
-            language: transcript.language || language,
-            conversationId: conversation.current,
-            history: history.current.slice(-8),
-            localTasks: latest.current.data.tasks
-              .filter((task) => task.status === "todo")
-              .slice(0, 30)
-              .map((task) => ({ title: task.title, due_at: task.due_at })),
+            language: userLanguage,
+            conversationId,
+            pomodoro: currentPomodoro(),
+            quiz: askedQuiz ? openQuestion(askedQuiz) : null,
+            // Demo mode: no database, so the phone sends its own context.
+            local: demo
+              ? {
+                  profile: {
+                    display_name: snapshot.profiles[0]?.display_name || "",
+                    robot_name: snapshot.profiles[0]?.robot_name || "",
+                    language: snapshot.profiles[0]?.language || language,
+                  },
+                  tasks: snapshot.tasks
+                    .filter((task) => task.status === "todo")
+                    .slice(0, 50)
+                    .map((task) => ({
+                      title: task.title,
+                      due_at: task.due_at,
+                      remind_at: task.remind_at,
+                      priority: task.priority,
+                    })),
+                  memories: snapshot.memories
+                    .slice(0, MEMORY_LIMIT)
+                    .map((m) => m.content),
+                  history: localHistory(
+                    snapshot.messages,
+                    conversationId,
+                    conversationRow,
+                  ),
+                }
+              : undefined,
           }),
         })
       ).json();
       if (token !== generation.current) return;
       const reply = AiResponse.parse(payload);
-      conversation.current = payload.conversationId;
-      history.current = [
-        ...history.current,
-        { role: "user" as const, content: heardText },
-        { role: "assistant" as const, content: reply.reply },
-      ].slice(-12);
+      setPhase(null);
+      if (typeof payload.conversationId === "string") {
+        try {
+          localStorage.setItem(CONVERSATION_KEY, payload.conversationId);
+        } catch {}
+        if (demo)
+          await saveLocalTurn(
+            payload,
+            heardText,
+            userLanguage,
+            reply,
+            !conversationRow,
+          );
+      }
       setText(reply.reply);
       mood = reply.emotion;
       emote(mood);
       // Real AI answer → the robot page can play a matching body move.
       dispatchEvent(new CustomEvent("robot-reply", { detail: mood }));
       const messages = [];
+      let explanation = "";
+      let newQuiz: Quiz | null = null;
+      let verdict: boolean | null = null;
       for (const result of (payload.results || []) as Result[]) {
-        if (result.status === "pending" && result.action) {
+        const a = result.action;
+        // Spoken by the robot below, not "actions" with a receipt.
+        if (a?.type === "explain_topic") {
+          explanation = a.explanation || "";
+          continue;
+        }
+        if (a?.type === "quiz" && a.questions?.length) {
+          newQuiz = startQuiz(a.topic || "", a.questions);
+          continue;
+        }
+        if (a?.type === "quiz_check") {
+          verdict = !!a.correct;
+          continue;
+        }
+        if (result.status === "pending" && a) {
           try {
-            const a = result.action;
             if (a.type === "move") sendMovement(a.command);
             else if (a.type === "start_pomodoro") startPomodoro(a.minutes);
             // Demo mode (no Supabase): save to this phone's local storage.
@@ -337,10 +521,37 @@ export function useVoice(emote: (emotion: Emotion) => void) {
       setConfirmation(messages.join(" · "));
       await reload();
       await speak(reply.reply, reply.language, token);
+
+      // Assistant follow-ups, in the reply's language.
+      const lang = reply.language;
+      const follow = async (line: string) => {
+        if (!line || token !== generation.current) return;
+        setText(line);
+        await speak(line, lang, token);
+      };
+      await follow(explanation);
+      if (askedQuiz && !newQuiz) {
+        if (verdict === null)
+          quiz.current = null; // user left the quiz
+        else {
+          const next = answerQuiz(askedQuiz, verdict);
+          quiz.current = quizFinished(next) ? null : next;
+          await follow(
+            quizFinished(next)
+              ? scoreLine(next.correct, next.questions.length, lang)
+              : questionLine(next, lang),
+          );
+        }
+      }
+      if (newQuiz) {
+        quiz.current = newQuiz;
+        await follow(questionLine(newQuiz, lang));
+      }
     } catch (e) {
       if (token !== generation.current) return;
       setError(e instanceof Error ? e.message : "networkError");
     } finally {
+      setPhase(null);
       blocked.current = false;
       cooldownUntil.current = Date.now() + COOLDOWN_AFTER_SPEAK_MS;
       resumeGoogle();
@@ -409,7 +620,9 @@ export function useVoice(emote: (emotion: Emotion) => void) {
   function startGoogle() {
     const Recognizer = getRecognizerClass()!;
     const rec = new Recognizer();
-    rec.lang = speechModeRef.current === "kk" ? "kk-KZ" : "ru-RU";
+    rec.lang = { kk: "kk-KZ", ru: "ru-RU", en: "en-US" }[
+      speechModeRef.current as "kk" | "ru" | "en"
+    ];
     rec.continuous = false;
     rec.interimResults = true;
     rec.maxAlternatives = 1;
@@ -493,6 +706,22 @@ export function useVoice(emote: (emotion: Emotion) => void) {
     node.connect(silent);
     silent.connect(ctx.destination);
 
+    // webm/opus when supported (~20x smaller than WAV). The recorder listens to a
+    // copy of the mic delayed by PRE_ROLL_MS, so starting it when speech is detected
+    // still keeps the first syllable.
+    const mime = recorderMime();
+    let delayed: MediaStream | null = null;
+    if (mime) {
+      const delay = ctx.createDelay(1);
+      delay.delayTime.value = PRE_ROLL_MS / 1000;
+      const out = ctx.createMediaStreamDestination();
+      source.connect(delay);
+      delay.connect(out);
+      delayed = out.stream;
+    }
+    let mediaRecorder: MediaRecorder | null = null;
+    let parts: Blob[] = [];
+
     const rate = ctx.sampleRate;
     const tickMs = (2048 / rate) * 1000; // ~43 ms at 48 kHz
     const preRollChunks = Math.ceil(PRE_ROLL_MS / tickMs);
@@ -509,14 +738,27 @@ export function useVoice(emote: (emotion: Emotion) => void) {
       const audio = chunks;
       chunks = [];
       preRoll = [];
+      const rec = mediaRecorder;
+      mediaRecorder = null;
       if (!keep || !alive.current) {
+        if (rec && rec.state !== "inactive") {
+          rec.ondataavailable = null;
+          rec.stop();
+        }
         setState("idle");
         latest.current.emote("happy");
         return;
       }
       const token = ++generation.current;
-      const wav = encodeWav(downsample(concat(audio), rate));
-      void processRecording(wav, token);
+      if (rec) {
+        rec.onstop = () =>
+          void processRecording(new Blob(parts, { type: mime! }), token);
+        rec.stop();
+      } else
+        void processRecording(
+          encodeWav(downsample(concat(audio), rate)),
+          token,
+        );
     };
 
     setListening(true);
@@ -539,8 +781,25 @@ export function useVoice(emote: (emotion: Emotion) => void) {
           if (loudMs >= START_AFTER_MS) {
             // user started talking: keep the pre-roll so the first syllable is not lost
             capturing.current = true;
-            chunks = [...preRoll];
-            recordedMs = chunks.length * tickMs;
+            chunks = delayed ? [] : [...preRoll];
+            if (delayed) {
+              try {
+                parts = [];
+                mediaRecorder = new MediaRecorder(delayed, {
+                  mimeType: mime!,
+                  audioBitsPerSecond: 32000,
+                });
+                mediaRecorder.ondataavailable = (e) => {
+                  if (e.data.size) parts.push(e.data);
+                };
+                mediaRecorder.start();
+              } catch {
+                // Recorder refused: fall back to WAV for this phrase.
+                mediaRecorder = null;
+                chunks = [...preRoll];
+              }
+            }
+            recordedMs = preRoll.length * tickMs;
             voicedMs = loudMs;
             silenceMs = 0;
             setState("recording");
@@ -553,7 +812,7 @@ export function useVoice(emote: (emotion: Emotion) => void) {
         return;
       }
 
-      chunks.push(input);
+      if (!mediaRecorder) chunks.push(input);
       recordedMs += tickMs;
       if (rms > Math.max(MIN_THRESHOLD, noise * 2.2)) {
         voicedMs += tickMs;
@@ -616,13 +875,31 @@ export function useVoice(emote: (emotion: Emotion) => void) {
     };
   }, []);
 
+  /**
+   * Language for lines the robot says on its own: the user's last spoken
+   * language if recognition could tell, otherwise the settings language.
+   */
+  const voiceLanguage = useCallback(
+    (): Language =>
+      speakingLanguage(lastHeard.current, latest.current.language as Language),
+    [],
+  );
+
   /** Robot speaks on its own (Pomodoro end, reminders). Skipped while busy. */
   const say = useCallback(
     (line: string, lang?: string) => {
       if (blocked.current || capturing.current) return;
       setError("");
       setText(line);
-      void speak(line, lang || latest.current.language, generation.current);
+      void speak(
+        line,
+        lang ||
+          speakingLanguage(
+            lastHeard.current,
+            latest.current.language as Language,
+          ),
+        generation.current,
+      );
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- speak reads refs
     [],
@@ -648,6 +925,8 @@ export function useVoice(emote: (emotion: Emotion) => void) {
     tap,
     cancel,
     say,
+    voiceLanguage,
+    phase,
     state,
     listening,
     heard,

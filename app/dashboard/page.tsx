@@ -11,6 +11,7 @@ import { RobotFace } from "@/components/face/RobotFace";
 import { useEmotion } from "@/lib/hooks/useEmotion";
 import { createClient, isConfigured } from "@/lib/supabase/client";
 import { LanguageSelect, useI18n } from "@/lib/i18n/provider";
+import { FocusStats } from "@/components/dashboard/FocusStats";
 export default function Dashboard() {
   const { emotion } = useEmotion();
   const store = useStore();
@@ -148,6 +149,7 @@ export default function Dashboard() {
                 {t.pomodoro}
               </Link>
             </section>
+            <FocusStats />
           </div>
         </div>
       </main>
