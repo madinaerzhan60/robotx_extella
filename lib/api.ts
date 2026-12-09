@@ -37,7 +37,13 @@ export async function authorized(request: Request) {
 }
 export function failure(error: unknown) {
   if (error instanceof Response) return error;
-  console.error(error instanceof Error ? error.message : "Request failed");
+  const detail =
+    error instanceof Error
+      ? error.message
+      : error && typeof error === "object" && "message" in error
+        ? `${String((error as { code?: unknown }).code ?? "")} ${String(error.message)}`.trim()
+        : "Request failed";
+  console.error(detail);
   return Response.json({ error: "requestFailed" }, { status: 500 });
 }
 export async function body(request: Request, max = 32768) {
