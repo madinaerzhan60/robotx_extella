@@ -3,4 +3,4 @@ import { updateSession } from "@/lib/supabase/middleware";
 export async function proxy(request: NextRequest) {
   return updateSession(request);
 }
-export const config = { matcher: ["/dashboard/:path*", "/robot/:path*"] };
+export const config = { matcher: ["/dashboard/:path*", "/robot/:path*", "/login"] };
