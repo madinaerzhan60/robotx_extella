@@ -12,13 +12,13 @@ export const actions = z
       z.object({
         type: z.literal("create_task"),
         title: z.string().min(1).max(200),
-        due_at: z.string().datetime().nullable(),
+        due_at: z.string().datetime({ offset: true }).nullable(),
         priority: z.enum(["low", "medium", "high"]).default("medium"),
       }),
       z.object({
         type: z.literal("create_reminder"),
         title: z.string().min(1).max(200),
-        remind_at: z.string().datetime(),
+        remind_at: z.string().datetime({ offset: true }),
       }),
       z.object({
         type: z.literal("save_memory"),

@@ -2,6 +2,17 @@ import { describe, it, expect } from "vitest";
 import { parseResponse } from "./schemas";
 const reply = { reply: "Hello", language: "en", emotion: "happy", actions: [] };
 describe("AI action parser", () => {
+  it("accepts Almaty dates with a +05:00 offset", () => {
+    const parsed = parseResponse({
+      ...reply,
+      actions: [
+        { type: "create_task", title: "Exam", due_at: "2026-12-11T09:00:00+05:00", priority: "high" },
+        { type: "create_reminder", title: "Call", remind_at: "2026-12-10T09:00:00+05:00" },
+      ],
+    });
+    expect(parsed.invalidActions).toBe(false);
+    expect(parsed.actions).toHaveLength(2);
+  });
   it("keeps spoken text while discarding all invalid actions", () => {
     expect(
       parseResponse({

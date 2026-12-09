@@ -2,8 +2,8 @@ import { z } from "zod";
 export const taskSchema = z.object({
   title: z.string().trim().min(1).max(200),
   description: z.string().max(2000).nullable().default(null),
-  due_at: z.string().datetime().nullable().default(null),
-  remind_at: z.string().datetime().nullable().default(null),
+  due_at: z.string().datetime({ offset: true }).nullable().default(null),
+  remind_at: z.string().datetime({ offset: true }).nullable().default(null),
   priority: z.enum(["low", "medium", "high"]).default("medium"),
   status: z.enum(["todo", "done"]).default("todo"),
   source: z.enum(["manual", "ai"]).default("manual"),
@@ -22,8 +22,8 @@ export const memorySchema = z.object({
   category: z.string().max(100).nullable().default(null),
 });
 export const sessionSchema = z.object({
-  started_at: z.string().datetime(),
-  ended_at: z.string().datetime().nullable(),
+  started_at: z.string().datetime({ offset: true }),
+  ended_at: z.string().datetime({ offset: true }).nullable(),
   duration_minutes: z.number().int().min(1).max(120),
   type: z.enum(["work", "break"]),
   completed: z.boolean(),
